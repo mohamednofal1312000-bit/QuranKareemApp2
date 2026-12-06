@@ -1,0 +1,86 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download Full Verified Quran (114 Surahs)
+        run: |
+          python3 - << 'EOF'
+          import json
+          import urllib.request
+          from pathlib import Path
+
+          out_path = Path("app/src/main/assets/quran.json")
+
+          def fetch_json(url: str):
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          surahs = []
+          try:
+              data = fetch_json("https://api.alquran.cloud/v1/quran/quran-uthmani")
+              for s in data["data"]["surahs"]:
+                  rev = "مكية" if s.get("revelationType", "").lower() == "meccan" else "مدنية"
+                  ayahs = [
+                      {"numberInSurah": a["numberInSurah"], "text": a["text"]}
+                      for a in s["ayahs"]
+                  ]
+                  surahs.append({
+                      "number": s["number"],
+                      "name": s["name"],
+                      "revelationType": rev,
+                      "ayahs": ayahs,
+                  })
+          except Exception as e:
+              print("Primary source failed, trying CDN fallback:", e)
+              data = fetch_json("https://cdn.jsdelivr.net/npm/quran-json@3.1.2/dist/quran.json")
+              for s in data:
+                  rev = "مكية" if s.get("type", "").lower() == "meccan" else "مدنية"
+                  ayahs = [
+                      {"numberInSurah": v["id"], "text": v["text"]}
+                      for v in s["verses"]
+                  ]
+                  surahs.append({
+                      "number": s["id"],
+                      "name": f"سورة {s['name']}" if not str(s["name"]).startswith("سورة") else s["name"],
+                      "revelationType": rev,
+                      "ayahs": ayahs,
+                  })
+
+          assert len(surahs) == 114, f"Expected 114 surahs, got {len(surahs)}"
+          total_ayahs = sum(len(s["ayahs"]) for s in surahs)
+          assert total_ayahs == 6236, f"Expected 6236 ayahs, got {total_ayahs}"
+
+          out_path.write_text(json.dumps({"surahs": surahs}, ensure_ascii=False), encoding="utf-8")
+          print(f"Embedded full Quran: {len(surahs)} surahs, {total_ayahs} ayahs.")
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuranKareem-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
